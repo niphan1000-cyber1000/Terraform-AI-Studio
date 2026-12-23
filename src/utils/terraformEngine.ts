@@ -97,8 +97,8 @@ export function analyzeSecurityPosture(files: TfFile[], cloud: CloudProvider): S
         filePath: file.path,
         description: 'Use source_tags = ["app-node"] instead of world-open source_ranges.',
         remediationSummary: 'Restrict firewall rule using source_tags = ["app-node"]',
-        searchSnippet: `  source_ranges = ["0.0.0.0/0"]`,
-        replaceSnippet: `  source_tags   = ["app-node"]`,
+        searchSnippet: `  source_ranges = ["0.0.0.0/0"]\n  target_tags = ["db-node"]`,
+        replaceSnippet: `  source_tags = ["app-node"]\n  target_tags = ["db-node"]`,
         resolved: false,
       });
     }
