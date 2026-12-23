@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
-import { validateAiPatch } from './src/utils/patchValidator.ts';
+import {
+  isSafeRepositoryPath,
+  validateAiResponsePayload,
+} from './src/utils/patchValidator.ts';
 
 dotenv.config();
 
@@ -14,6 +17,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
 
 const ALLOWED_CLOUDS = new Set(['aws', 'azure', 'gcp']);
+const ALLOWED_ENVS = new Set(['dev', 'staging', 'production']);
 const RATE_BUCKETS = new Map<string, number[]>();
 const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_MAX_PER_MIN) || 20;
 
@@ -114,16 +118,28 @@ async function startServer() {
     };
 
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    const cloud = typeof body.cloud === 'string' && ALLOWED_CLOUDS.has(body.cloud) ? body.cloud : 'aws';
-    const environment = typeof body.environment === 'string' ? body.environment.slice(0, 32) : 'production';
+    const cloud = typeof body.cloud === 'string' ? body.cloud : '';
+    const environment = typeof body.environment === 'string' ? body.environment : '';
     const compliance = typeof body.compliance === 'string' ? body.compliance.slice(0, 40) : 'CIS-Benchmark';
     const haTier = typeof body.haTier === 'string' ? body.haTier.slice(0, 32) : 'multi-az';
-    const targetFilePath = typeof body.targetFilePath === 'string' ? body.targetFilePath.slice(0, 120) : 'main.tf';
+    const targetFilePath = typeof body.targetFilePath === 'string' ? body.targetFilePath.trim() : '';
     const currentFileContent =
       typeof body.currentFileContent === 'string' ? body.currentFileContent.slice(0, 24000) : '';
 
     if (!prompt || prompt.length > 2000) {
       res.status(400).json({ error: 'Prompt must be between 1 and 2000 characters.' });
+      return;
+    }
+    if (!ALLOWED_CLOUDS.has(cloud)) {
+      res.status(400).json({ error: 'Invalid cloud provider.' });
+      return;
+    }
+    if (!ALLOWED_ENVS.has(environment)) {
+      res.status(400).json({ error: 'Invalid environment preset.' });
+      return;
+    }
+    if (!isSafeRepositoryPath(targetFilePath)) {
+      res.status(400).json({ error: 'Invalid or unsafe targetFilePath.' });
       return;
     }
 
@@ -140,7 +156,7 @@ async function startServer() {
       const systemInstruction = [
         'You are a Principal Cloud & Terraform Infrastructure Engineer.',
         'STRICT SAFETY POLICY: Never propose or generate automated `terraform apply` commands.',
-        'Produce minimal, targeted HCL patches that satisfy the requested compliance baseline and HA tier.',
+        `TARGET FILE LOCK: You may ONLY modify "${targetFilePath}". Set "targetFile" strictly to "${targetFilePath}".`,
         'Return valid JSON matching the requested schema: { "summary": string, "bullets": string[], "targetFile": string, "updatedContent": string }.',
       ].join(' ');
 
@@ -190,21 +206,15 @@ async function startServer() {
         return;
       }
 
-      const parsed = JSON.parse(raw) as {
-        summary?: string;
-        bullets?: string[];
-        targetFile?: string;
-        updatedContent?: string;
-      };
+      const parsed = JSON.parse(raw) as unknown;
+      const validation = validateAiResponsePayload({
+        payload: parsed,
+        expectedTargetFile: targetFilePath,
+      });
 
-      const finalTarget = parsed.targetFile || targetFilePath;
-      const finalContent =
-        typeof parsed.updatedContent === 'string' ? parsed.updatedContent : currentFileContent;
-      const patchCheck = validateAiPatch({ targetFile: finalTarget, updatedContent: finalContent });
-
-      if (!patchCheck.valid) {
+      if (!validation.valid || !validation.data) {
         res.status(422).json({
-          error: `AI patch rejected by validator: ${patchCheck.errors.join(' ')}`,
+          error: `AI patch rejected by strict validator: ${validation.errors.join(' ')}`,
           code: 'PATCH_INVALID',
         });
         return;
@@ -213,11 +223,11 @@ async function startServer() {
       res.json({
         mode: 'server-proxy',
         model: 'gemini-helium',
-        summary: parsed.summary || 'Generated targeted Terraform update.',
-        bullets: Array.isArray(parsed.bullets) ? parsed.bullets.slice(0, 5) : [],
-        warnings: patchCheck.warnings,
-        targetFile: finalTarget,
-        updatedContent: finalContent,
+        summary: validation.data.summary,
+        bullets: validation.data.bullets.slice(0, 5),
+        warnings: validation.warnings,
+        targetFile: validation.data.targetFile,
+        updatedContent: validation.data.updatedContent,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Upstream AI error';

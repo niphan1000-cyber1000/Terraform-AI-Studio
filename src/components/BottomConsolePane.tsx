@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  FlaskConical,
   History,
   Play,
   ShieldAlert,
@@ -182,11 +183,30 @@ export function BottomConsolePane({
                       {check.status === 'fail' && <XCircle className="w-3.5 h-3.5 text-[#F87171]" />}
                       {check.status === 'warn' && <ShieldAlert className="w-3.5 h-3.5 text-[#F59E0B]" />}
                       {check.status === 'queued' && <Clock className="w-3.5 h-3.5 text-[#93C5FD]" />}
+                      {check.status === 'simulated' && <FlaskConical className="w-3.5 h-3.5 text-[#A78BFA]" />}
                       {check.tool}
                     </span>
-                    <span className="font-mono text-[10px] text-[#8B93A7]">
-                      {check.scope === 'browser-static' ? 'Browser' : 'CI Runner'}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`font-mono text-[9.5px] font-semibold uppercase ${
+                          check.status === 'pass'
+                            ? 'text-[#10B981]'
+                            : check.status === 'fail'
+                              ? 'text-[#F87171]'
+                              : check.status === 'warn'
+                                ? 'text-[#F59E0B]'
+                                : check.status === 'simulated'
+                                  ? 'text-[#A78BFA]'
+                                  : 'text-[#93C5FD]'
+                        }`}
+                      >
+                        {check.status}
+                      </span>
+                      <span className="text-[#3E475C]">·</span>
+                      <span className="font-mono text-[10px] text-[#8B93A7]">
+                        {check.scope === 'browser-static' ? 'Browser' : 'CI Runner'}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[11px] text-[#CBD5E1] leading-snug">{check.summary}</p>
                   <div className="text-[10.5px] font-mono text-[#64748B] truncate">

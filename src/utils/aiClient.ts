@@ -7,7 +7,7 @@ import type {
   TfFile,
 } from '../types/terraform';
 import { applySimulatedRequirementPatch } from './terraformEngine';
-import { validateAiPatch } from './patchValidator';
+import { validateAiResponsePayload } from './patchValidator';
 
 export interface AiPatchResult {
   files: TfFile[];
@@ -79,48 +79,43 @@ export async function executeTerraformAiRequest(req: AiPatchRequest): Promise<Ai
       throw new Error(errBody.error || `Proxy request failed (${res.status}).`);
     }
 
-    const data = (await res.json()) as {
-      summary: string;
-      bullets?: string[];
-      targetFile?: string;
-      updatedContent?: string;
-      model?: string;
-    };
-
-    const resolvedPath = data.targetFile || targetFileObj.path;
-    const nextContent =
-      typeof data.updatedContent === 'string' && data.updatedContent.trim().length > 0
-        ? data.updatedContent
-        : targetFileObj.content;
-
-    const validation = validateAiPatch({
-      targetFile: resolvedPath,
-      updatedContent: nextContent,
+    const rawData = (await res.json()) as unknown;
+    const validation = validateAiResponsePayload({
+      payload: rawData,
+      expectedTargetFile: targetFileObj.path,
       allowedPaths: req.files.map((f) => f.path),
     });
 
-    if (!validation.valid) {
-      throw new Error(`Rejected unsafe or invalid AI patch: ${validation.errors.join(' ')}`);
+    if (!validation.valid || !validation.data) {
+      throw new Error(`Rejected invalid or out-of-scope AI patch: ${validation.errors.join(' ')}`);
     }
+
+    const { summary, bullets: parsedBullets, targetFile: resolvedPath, updatedContent: nextContent } =
+      validation.data;
 
     const nextFiles = req.files.map((f) =>
       f.path === resolvedPath ? { ...f, content: nextContent } : f
     );
 
-    const bullets = Array.isArray(data.bullets) ? [...data.bullets] : [];
+    const bullets = [...parsedBullets];
     for (const w of validation.warnings) {
       bullets.push(`Warning: ${w}`);
     }
 
+    const modelLabel =
+      typeof (rawData as { model?: unknown }).model === 'string'
+        ? (rawData as { model: string }).model
+        : 'gemini-helium';
+
     return {
       files: nextFiles,
-      summary: data.summary,
+      summary,
       bullets,
       targetFile: resolvedPath,
       sourceLabel:
         req.config.mode === 'worker-proxy'
           ? 'Cloudflare Worker Proxy'
-          : `Gemini Proxy (${data.model || 'gemini-helium'})`,
+          : `Gemini Proxy (${modelLabel})`,
       isSimulated: false,
     };
   }

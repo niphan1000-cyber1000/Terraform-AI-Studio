@@ -21,14 +21,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (locked)
+        run: npm ci --no-audit --no-fund
 
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Run unit tests
+      - name: Run unit & Worker integration tests
         run: npm test
 
       - name: Build static frontend (GitHub Pages compatible)

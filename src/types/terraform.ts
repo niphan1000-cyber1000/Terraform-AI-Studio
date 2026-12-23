@@ -64,7 +64,7 @@ export interface ValidationCheck {
   id: string;
   tool: ValidationTool;
   scope: 'browser-static' | 'ci-runner';
-  status: 'pass' | 'warn' | 'fail' | 'queued';
+  status: 'pass' | 'warn' | 'fail' | 'queued' | 'simulated';
   summary: string;
   durationMs: number;
   details: string[];

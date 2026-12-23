@@ -163,3 +163,116 @@ export function validateAiPatch(params: {
 
   return { valid: errors.length === 0, errors, warnings };
 }
+
+const ALLOWED_AI_RESPONSE_KEYS = new Set([
+  'summary',
+  'bullets',
+  'targetFile',
+  'updatedContent',
+  'model',
+  'mode',
+  'warnings',
+]);
+
+/**
+ * Strictly validates an AI JSON response against the expected schema and locks targetFile.
+ */
+export function validateAiResponsePayload(params: {
+  payload: unknown;
+  expectedTargetFile: string;
+  allowedPaths?: string[];
+  maxBytes?: number;
+}): {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  data?: { summary: string; bullets: string[]; targetFile: string; updatedContent: string };
+} {
+  const errors: string[] = [];
+  if (!params.payload || typeof params.payload !== 'object' || Array.isArray(params.payload)) {
+    return { valid: false, errors: ['AI response must be a JSON object.'], warnings: [] };
+  }
+
+  const record = params.payload as Record<string, unknown>;
+  const unexpectedKeys = Object.keys(record).filter((k) => !ALLOWED_AI_RESPONSE_KEYS.has(k));
+  if (unexpectedKeys.length > 0) {
+    errors.push(`Unexpected field(s) in AI response: ${unexpectedKeys.join(', ')}.`);
+  }
+
+  if (typeof record.summary !== 'string' || record.summary.trim().length === 0) {
+    errors.push('AI response "summary" must be a non-empty string.');
+  } else if (record.summary.length > 1200) {
+    errors.push('AI response "summary" exceeds maximum length (1200 characters).');
+  }
+
+  if (!Array.isArray(record.bullets)) {
+    errors.push('AI response "bullets" must be an array of strings.');
+  } else if (record.bullets.length > 8) {
+    errors.push('AI response "bullets" exceeds maximum item count (8).');
+  } else if (record.bullets.some((b) => typeof b !== 'string' || b.length > 300)) {
+    errors.push('Every item in "bullets" must be a string up to 300 characters.');
+  }
+
+  if (typeof record.targetFile !== 'string' || record.targetFile.trim().length === 0) {
+    errors.push('AI response "targetFile" must be a non-empty string.');
+  } else if (record.targetFile !== params.expectedTargetFile) {
+    errors.push(
+      `AI response targetFile "${record.targetFile}" does not match requested target "${params.expectedTargetFile}".`
+    );
+  }
+
+  if (typeof record.updatedContent !== 'string') {
+    errors.push('AI response "updatedContent" must be a string.');
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors, warnings: [] };
+  }
+
+  const targetFile = record.targetFile as string;
+  const updatedContent = record.updatedContent as string;
+  const patchCheck = validateAiPatch({
+    targetFile,
+    updatedContent,
+    allowedPaths: params.allowedPaths,
+    maxBytes: params.maxBytes,
+  });
+
+  if (!patchCheck.valid) {
+    return { valid: false, errors: patchCheck.errors, warnings: patchCheck.warnings };
+  }
+
+  return {
+    valid: true,
+    errors: [],
+    warnings: patchCheck.warnings,
+    data: {
+      summary: (record.summary as string).trim(),
+      bullets: (record.bullets as string[]).map((b) => b.trim()),
+      targetFile,
+      updatedContent,
+    },
+  };
+}
+
+/**
+ * Validates a git ref/branch name safe for GitHub workflow_dispatch.
+ */
+export function isSafeGitRef(ref: string): boolean {
+  if (!ref || ref.length > 64) return false;
+  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.includes('..') || ref.includes('//')) {
+    return false;
+  }
+  return /^[A-Za-z0-9._\/-]+$/.test(ref);
+}
+
+/**
+ * Validates a relative working directory path safe for GitHub Actions execution.
+ */
+export function isSafeWorkingDir(dir: string): boolean {
+  if (dir === '.') return true;
+  if (!dir || dir.length > 120) return false;
+  if (dir.startsWith('/') || dir.includes('..') || dir.includes('\\')) return false;
+  return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(dir);
+}
+

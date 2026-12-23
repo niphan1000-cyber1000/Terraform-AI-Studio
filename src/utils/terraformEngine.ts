@@ -268,12 +268,12 @@ export function runStaticValidationSuite(files: TfFile[], findings: SecurityFind
       id: 'val-fmt',
       tool: 'terraform-fmt',
       scope: 'ci-runner',
-      status: 'pass',
-      summary: 'Simulated CI check: canonical HCL formatting verified (connect Worker for live CLI).',
-      durationMs: 182,
+      status: 'simulated',
+      summary: 'Simulated placeholder — real terraform fmt runs in GitHub Actions CI.',
+      durationMs: 0,
       details: [
         'Command: terraform fmt -check -recursive -diff',
-        'Mode: Simulated / Offline Runner (GitHub Actions executes authoritative check)',
+        'Not executed in browser; connect GitHub Actions for authoritative result',
       ],
     },
     {
@@ -304,14 +304,14 @@ export function runStaticValidationSuite(files: TfFile[], findings: SecurityFind
       id: 'val-checkov',
       tool: 'checkov',
       scope: 'ci-runner',
-      status: criticalOpen > 0 ? 'fail' : openCount > 0 ? 'warn' : 'pass',
+      status: criticalOpen > 0 ? 'fail' : openCount > 0 ? 'warn' : 'simulated',
       summary:
         criticalOpen > 0
           ? `${criticalOpen} critical & ${highOpen} high policy finding(s) require remediation or waiver.`
           : openCount > 0
             ? `${openCount} non-critical policy advisory item(s) remaining.`
-            : 'All mapped Checkov/tfsec static policies passed.',
-      durationMs: 412,
+            : 'Browser mirror found 0 open rules — authoritative Checkov scan pending CI.',
+      durationMs: 0,
       details: [
         'Command: checkov -d . --framework terraform --compact',
         `Open findings: ${openCount} (${criticalOpen} Critical, ${highOpen} High)`,
@@ -321,12 +321,12 @@ export function runStaticValidationSuite(files: TfFile[], findings: SecurityFind
       id: 'val-trivy',
       tool: 'trivy',
       scope: 'ci-runner',
-      status: highOpen > 0 || criticalOpen > 0 ? 'warn' : 'pass',
+      status: highOpen > 0 || criticalOpen > 0 ? 'warn' : 'simulated',
       summary:
         highOpen > 0 || criticalOpen > 0
-          ? 'Trivy IaC misconfiguration scan flagged encryption/ingress controls.'
-          : 'No high/critical Trivy IaC misconfigurations detected.',
-      durationMs: 289,
+          ? 'Browser mirror flagged encryption/ingress controls — confirm with Trivy CI.'
+          : 'Browser mirror found 0 high/critical items — authoritative Trivy scan pending CI.',
+      durationMs: 0,
       details: ['Command: trivy config --severity HIGH,CRITICAL .'],
     },
   ];
@@ -993,24 +993,27 @@ export function generateWorkerReferenceCode(): string {
   return `// src/worker.ts — Cloudflare Workers API Contract Reference
 // Full implementation lives at src/worker.ts in this repository.
 // Deploy with: cp wrangler.toml.example wrangler.toml && npx wrangler deploy
-// Bind secrets: npx wrangler secret put GEMINI_API_KEY
+// Bind secrets: npx wrangler secret put WORKER_API_TOKEN
+//               npx wrangler secret put GEMINI_API_KEY
 //               npx wrangler secret put GITHUB_DISPATCH_TOKEN
 
 export interface WorkerEnv {
+  WORKER_API_TOKEN?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   ALLOWED_ORIGIN?: string;
+  ALLOWED_DISPATCH_REFS?: string;
   GITHUB_DISPATCH_TOKEN?: string;
   GITHUB_REPO?: string;
   RATE_LIMIT_MAX_PER_MIN?: string;
 }
 
 // Endpoints implemented in src/worker.ts:
-//   GET  /api/health          — Runtime & secret-binding readiness check
-//   POST /api/ai/generate     — Gemini Interactions proxy + validateAiPatch guard (422 on reject)
-//   POST /api/runner/validate — Dispatches tf-validate.yml (NEVER terraform apply)
-//   GET  /api/runner/status   — Reads recent GitHub Actions workflow runs
-// Controls: ALLOWED_ORIGIN CORS allowlist, per-IP sliding-window rate limit (429), security headers.
+//   GET  /api/health          — Public readiness check (no secrets returned)
+//   POST /api/ai/generate     — Bearer auth + Gemini proxy + strict schema & targetFile lock (422)
+//   POST /api/runner/validate — Bearer auth + allowlisted workflow_dispatch (NEVER terraform apply)
+//   GET  /api/runner/status   — Bearer auth + reads recent GitHub Actions workflow runs
+// Controls: fail-closed 503 without WORKER_API_TOKEN, strict CORS (no wildcard), rate limit (429).
 `;
 }
 

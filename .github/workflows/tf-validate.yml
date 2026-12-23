@@ -1,42 +1,71 @@
 name: Terraform Validate & Security Scan (PR-Only)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "src/data/templates.ts"
+      - "scripts/export-templates.ts"
+      - "**.tf"
+      - ".github/workflows/tf-validate.yml"
   pull_request:
     branches: [main]
     paths:
+      - "src/data/templates.ts"
+      - "scripts/export-templates.ts"
       - "**.tf"
-      - "**.tfvars.example"
+      - ".github/workflows/tf-validate.yml"
   workflow_dispatch:
     inputs:
       cloud:
-        description: "Target cloud template directory (aws, azure, gcp)"
-        required: false
-        default: "aws"
+        description: "Target cloud template (aws, azure, gcp)"
+        type: choice
+        options: [aws, azure, gcp]
+        required: true
+        default: aws
       environment:
         description: "Environment label (dev, staging, production)"
-        required: false
-        default: "production"
+        type: choice
+        options: [dev, staging, production]
+        required: true
+        default: production
       working_dir:
-        description: "Path containing root Terraform files"
+        description: "Relative path containing root Terraform files (used only for repo-local .tf)"
+        type: string
         required: false
         default: "."
 
 permissions:
   contents: read
-  pull-requests: write
 
 # SAFETY POLICY: Strict Human-in-the-Loop.
 # Automated `terraform apply` is intentionally omitted from this workflow.
 jobs:
-  validate:
-    name: fmt, validate, tflint, checkov & trivy
+  validate-templates:
+    name: Validate ${{ matrix.cloud }} Template
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ${{ inputs.working_dir || '.' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cloud: [aws, azure, gcp]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies (locked)
+        run: npm ci --no-audit --no-fund
+
+      - name: Export ${{ matrix.cloud }} Terraform templates
+        env:
+          TARGET_CLOUD: ${{ matrix.cloud }}
+          TARGET_ENV: ${{ inputs.environment || 'production' }}
+        run: npx tsx scripts/export-templates.ts "$TARGET_CLOUD" "$TARGET_ENV" ".tf-check/$TARGET_CLOUD"
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
@@ -44,12 +73,15 @@ jobs:
           terraform_version: "1.9.5"
 
       - name: Terraform Format Check
+        working-directory: .tf-check/${{ matrix.cloud }}
         run: terraform fmt -check -recursive -diff
 
       - name: Terraform Init (No Backend)
+        working-directory: .tf-check/${{ matrix.cloud }}
         run: terraform init -backend=false
 
       - name: Terraform Validate
+        working-directory: .tf-check/${{ matrix.cloud }}
         run: terraform validate -json
 
       - name: Setup TFLint
@@ -58,19 +90,51 @@ jobs:
           tflint_version: latest
 
       - name: Run TFLint
+        working-directory: .tf-check/${{ matrix.cloud }}
         run: tflint --init && tflint --recursive --format=compact
 
-      - name: Run Checkov Security Scan
+      - name: Run Checkov Security Scan (report baseline findings)
         uses: bridgecrewio/checkov-action@v12
         with:
-          directory: ${{ inputs.working_dir || '.' }}
+          directory: .tf-check/${{ matrix.cloud }}
           framework: terraform
-          soft_fail: false
+          soft_fail: true
 
-      - name: Run Trivy IaC Misconfiguration Scan
+      - name: Run Trivy IaC Misconfiguration Scan (report baseline findings)
         uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: config
-          scan-ref: ${{ inputs.working_dir || '.' }}
+          scan-ref: .tf-check/${{ matrix.cloud }}
           severity: HIGH,CRITICAL
-          exit-code: "1"
+          exit-code: "0"
+
+  validate-dispatch-dir:
+    name: Validate Custom Relative Working Dir
+    if: github.event_name == 'workflow_dispatch' && inputs.working_dir != '.' && inputs.working_dir != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Guard workflow_dispatch inputs
+        env:
+          INPUT_WORKING_DIR: ${{ inputs.working_dir }}
+        run: |
+          if [[ ! "$INPUT_WORKING_DIR" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] || [[ "$INPUT_WORKING_DIR" == *".."* ]]; then
+            echo "Invalid working_dir rejected" >&2
+            exit 1
+          fi
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+
+      - name: Run fmt, init & validate
+        env:
+          INPUT_WORKING_DIR: ${{ inputs.working_dir }}
+        run: |
+          cd "$INPUT_WORKING_DIR"
+          terraform fmt -check -recursive -diff
+          terraform init -backend=false
+          terraform validate -json

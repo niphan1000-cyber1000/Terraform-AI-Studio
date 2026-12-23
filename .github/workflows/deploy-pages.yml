@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  verify_and_build:
+    name: Verify (Lint, Test) & Build Bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,9 +26,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install dependencies (locked)
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Run unit & Worker integration tests
+        run: npm test
 
       - name: Build static bundle
         run: npm run build
@@ -41,7 +49,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    needs: build
+    needs: verify_and_build
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to GitHub Pages

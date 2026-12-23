@@ -1,5 +1,6 @@
 # Copy to wrangler.toml before deploying Cloudflare Worker:
 #   npx wrangler deploy
+#   npx wrangler secret put WORKER_API_TOKEN
 #   npx wrangler secret put GEMINI_API_KEY
 #   npx wrangler secret put GITHUB_DISPATCH_TOKEN
 
@@ -8,8 +9,10 @@ main = "src/worker.ts"
 compatibility_date = "2025-12-01"
 
 [vars]
-# Comma-separated list of allowed frontend origins (e.g., your GitHub Pages URL)
+# Comma-separated list of allowed frontend origins (required for authenticated browser calls)
 ALLOWED_ORIGIN = "https://YOUR_USERNAME.github.io"
+# Comma-separated list of git refs allowed for workflow_dispatch
+ALLOWED_DISPATCH_REFS = "main"
 GEMINI_MODEL = "gemini-helium"
 RATE_LIMIT_MAX_PER_MIN = "20"
 # Target repository for validation-only workflow dispatches (owner/repo)

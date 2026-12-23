@@ -65,13 +65,15 @@ test('Static security analyzer flags open DB CIDR and unencrypted RDS, and remed
   assert.equal(afterFindings.find((f) => f.id === 'sec-aws-db-enc'), undefined);
 });
 
-test('Validation suite separates browser static checks and never contains terraform apply', () => {
+test('Validation suite separates browser static checks, marks simulated CI honestly, and never contains terraform apply', () => {
   const files = generateRepositoryFiles('aws', 'production', 'CIS-Benchmark', 'multi-az');
   const findings = analyzeSecurityPosture(files, 'aws');
   const checks = runStaticValidationSuite(files, findings);
 
   assert.ok(checks.some((c) => c.scope === 'browser-static'));
   assert.ok(checks.some((c) => c.scope === 'ci-runner'));
+  assert.equal(checks.find((c) => c.tool === 'terraform-fmt')?.status, 'simulated');
+  assert.equal(checks.some((c) => c.scope === 'ci-runner' && c.status === 'pass'), false);
 
   const workflow = generateGithubActionsWorkflow('aws', 'production');
   const executableLines = workflow

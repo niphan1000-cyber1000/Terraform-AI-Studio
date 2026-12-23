@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   checkHclBraceBalance,
   containsForbiddenTerraformApply,
+  isSafeGitRef,
   isSafeRepositoryPath,
+  isSafeWorkingDir,
   validateAiPatch,
+  validateAiResponsePayload,
 } from './patchValidator';
 
 test('isSafeRepositoryPath permits safe Terraform/doc paths and blocks traversal', () => {
@@ -84,4 +87,54 @@ test('validateAiPatch blocks secrets, unsafe paths, unbalanced HCL, and terrafor
   });
   assert.equal(warnRes.valid, true);
   assert.ok(warnRes.warnings.length > 0);
+});
+
+test('validateAiResponsePayload enforces strict schema and target-file lock', () => {
+  const valid = validateAiResponsePayload({
+    expectedTargetFile: 'modules/security/main.tf',
+    payload: {
+      summary: 'Hardened SG ingress',
+      bullets: ['Scoped 5432 to app SG'],
+      targetFile: 'modules/security/main.tf',
+      updatedContent: 'resource "aws_security_group" "db" {}',
+    },
+  });
+  assert.equal(valid.valid, true);
+
+  const mismatch = validateAiResponsePayload({
+    expectedTargetFile: 'modules/security/main.tf',
+    payload: {
+      summary: 'Moved file',
+      bullets: [],
+      targetFile: 'providers.tf',
+      updatedContent: 'provider "aws" {}',
+    },
+  });
+  assert.equal(mismatch.valid, false);
+
+  const extraField = validateAiResponsePayload({
+    expectedTargetFile: 'modules/security/main.tf',
+    payload: {
+      summary: 'Bad payload',
+      bullets: [],
+      targetFile: 'modules/security/main.tf',
+      updatedContent: 'resource "aws_security_group" "db" {}',
+      unexpected: true,
+    },
+  });
+  assert.equal(extraField.valid, false);
+});
+
+test('isSafeGitRef and isSafeWorkingDir reject traversal and injection characters', () => {
+  assert.equal(isSafeGitRef('main'), true);
+  assert.equal(isSafeGitRef('release/v0.2.0'), true);
+  assert.equal(isSafeGitRef('../main'), false);
+  assert.equal(isSafeGitRef('-bad'), false);
+  assert.equal(isSafeGitRef('main;rm -rf /'), false);
+
+  assert.equal(isSafeWorkingDir('.'), true);
+  assert.equal(isSafeWorkingDir('infra/prod'), true);
+  assert.equal(isSafeWorkingDir('../etc'), false);
+  assert.equal(isSafeWorkingDir('/abs/path'), false);
+  assert.equal(isSafeWorkingDir('infra;whoami'), false);
 });

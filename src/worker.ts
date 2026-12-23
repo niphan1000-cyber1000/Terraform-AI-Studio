@@ -5,28 +5,74 @@
  * Deployment:
  *   cp wrangler.toml.example wrangler.toml
  *   npx wrangler deploy
+ *   npx wrangler secret put WORKER_API_TOKEN
  *   npx wrangler secret put GEMINI_API_KEY
  *   npx wrangler secret put GITHUB_DISPATCH_TOKEN
  *
  * Safety Policy:
- *   This Worker NEVER executes automated `terraform apply`. It only proxies
- *   validated AI code-generation prompts and dispatches/reads validation-only
- *   GitHub Actions CI workflows.
+ *   This Worker NEVER executes automated `terraform apply`. It fails closed
+ *   without WORKER_API_TOKEN, enforces strict CORS allowlists on protected
+ *   routes, validates AI response schemas and target file confinement, and
+ *   restricts GitHub workflow_dispatch inputs to strict allowlists.
  */
 
-import { validateAiPatch } from './utils/patchValidator';
+import {
+  isSafeGitRef,
+  isSafeRepositoryPath,
+  isSafeWorkingDir,
+  validateAiResponsePayload,
+} from './utils/patchValidator';
 
 export interface WorkerEnv {
+  WORKER_API_TOKEN?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   ALLOWED_ORIGIN?: string;
+  ALLOWED_DISPATCH_REFS?: string;
   GITHUB_DISPATCH_TOKEN?: string;
   GITHUB_REPO?: string;
   RATE_LIMIT_MAX_PER_MIN?: string;
 }
 
 const ALLOWED_CLOUDS = new Set(['aws', 'azure', 'gcp']);
+const ALLOWED_ENVS = new Set(['dev', 'staging', 'production']);
 const RATE_BUCKETS = new Map<string, number[]>();
+
+export function resetWorkerRateLimits(): void {
+  RATE_BUCKETS.clear();
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function verifyBearerAuth(request: Request, configuredToken?: string): { ok: boolean; status: 401 | 503; error?: string } {
+  const expected = configuredToken?.trim();
+  if (!expected) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Worker WORKER_API_TOKEN secret is not configured. Protected routes fail closed.',
+    };
+  }
+  const authHeader = request.headers.get('Authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Missing Authorization: Bearer token.' };
+  }
+  const provided = authHeader.slice('Bearer '.length).trim();
+  if (!provided || !constantTimeEqual(provided, expected)) {
+    return { ok: false, status: 401, error: 'Invalid Bearer token.' };
+  }
+  return { ok: true, status: 401 };
+}
 
 function isRateLimited(clientKey: string, maxPerMin: number): { limited: boolean; retryAfterSec: number } {
   const now = Date.now();
@@ -40,7 +86,6 @@ function isRateLimited(clientKey: string, maxPerMin: number): { limited: boolean
   }
   recent.push(now);
   RATE_BUCKETS.set(clientKey, recent);
-  // Keep isolate memory bounded
   if (RATE_BUCKETS.size > 500) {
     const firstKey = RATE_BUCKETS.keys().next().value;
     if (firstKey) RATE_BUCKETS.delete(firstKey);
@@ -48,41 +93,49 @@ function isRateLimited(clientKey: string, maxPerMin: number): { limited: boolean
   return { limited: false, retryAfterSec: 0 };
 }
 
-function buildHeaders(request: Request, env: WorkerEnv): { headers: Record<string, string>; originAllowed: boolean } {
+function buildHeaders(
+  request: Request,
+  env: WorkerEnv,
+  allowUnsetOriginForPublicHealth: boolean
+): { headers: Record<string, string>; originAllowed: boolean } {
   const requestOrigin = request.headers.get('Origin') || '';
   const allowList = (env.ALLOWED_ORIGIN || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  let allowedOrigin = '';
-  let originAllowed = true;
+  const baseHeaders: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin',
+    'Content-Type': 'application/json',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+  };
 
-  if (allowList.length === 0) {
-    allowedOrigin = requestOrigin || '*';
-  } else if (!requestOrigin) {
-    allowedOrigin = allowList[0];
-  } else if (allowList.includes(requestOrigin)) {
-    allowedOrigin = requestOrigin;
-  } else {
-    originAllowed = false;
-    allowedOrigin = allowList[0];
+  if (!requestOrigin) {
+    if (allowList.length > 0) {
+      baseHeaders['Access-Control-Allow-Origin'] = allowList[0];
+    }
+    return { originAllowed: true, headers: baseHeaders };
   }
 
-  return {
-    originAllowed,
-    headers: {
-      'Access-Control-Allow-Origin': allowedOrigin,
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Max-Age': '600',
-      Vary: 'Origin',
-      'Content-Type': 'application/json',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-      'X-Frame-Options': 'DENY',
-    },
-  };
+  if (allowList.length === 0) {
+    if (allowUnsetOriginForPublicHealth) {
+      return { originAllowed: true, headers: baseHeaders };
+    }
+    // Never emit wildcard CORS on authenticated endpoints
+    return { originAllowed: false, headers: baseHeaders };
+  }
+
+  if (allowList.includes(requestOrigin)) {
+    baseHeaders['Access-Control-Allow-Origin'] = requestOrigin;
+    return { originAllowed: true, headers: baseHeaders };
+  }
+
+  return { originAllowed: false, headers: baseHeaders };
 }
 
 function isValidRepoSlug(slug: string): boolean {
@@ -91,8 +144,9 @@ function isValidRepoSlug(slug: string): boolean {
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-    const { headers, originAllowed } = buildHeaders(request, env);
     const url = new URL(request.url);
+    const isHealth = url.pathname === '/api/health';
+    const { headers, originAllowed } = buildHeaders(request, env, isHealth);
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: originAllowed ? 204 : 403, headers });
@@ -105,15 +159,13 @@ export default {
       });
     }
 
-    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const maxPerMin = Number(env.RATE_LIMIT_MAX_PER_MIN) || 20;
-
-    if (url.pathname === '/api/health' && request.method === 'GET') {
+    if (isHealth && request.method === 'GET') {
       return new Response(
         JSON.stringify({
           ok: true,
           runtime: 'cloudflare-workers',
-          aiConfigured: Boolean(env.GEMINI_API_KEY),
+          authConfigured: Boolean(env.WORKER_API_TOKEN?.trim()),
+          aiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
           ciConnected: Boolean(env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && isValidRepoSlug(env.GITHUB_REPO)),
           safetyPolicy: 'PR-ONLY / NO_AUTOMATED_APPLY',
         }),
@@ -121,18 +173,26 @@ export default {
       );
     }
 
-    // Apply rate limit on mutating/upstream routes
-    if (request.method === 'POST' || url.pathname === '/api/runner/status') {
-      const rate = isRateLimited(clientIp, maxPerMin);
-      if (rate.limited) {
-        return new Response(
-          JSON.stringify({ error: 'Rate limit exceeded. Please wait before retrying.' }),
-          {
-            status: 429,
-            headers: { ...headers, 'Retry-After': String(rate.retryAfterSec) },
-          }
-        );
-      }
+    // Require Bearer authentication on all non-health API endpoints
+    const auth = verifyBearerAuth(request, env.WORKER_API_TOKEN);
+    if (!auth.ok) {
+      return new Response(JSON.stringify({ error: auth.error }), {
+        status: auth.status,
+        headers: { ...headers, ...(auth.status === 401 ? { 'WWW-Authenticate': 'Bearer' } : {}) },
+      });
+    }
+
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const maxPerMin = Number(env.RATE_LIMIT_MAX_PER_MIN) || 20;
+    const rate = isRateLimited(clientIp, maxPerMin);
+    if (rate.limited) {
+      return new Response(
+        JSON.stringify({ error: 'Rate limit exceeded. Please wait before retrying.' }),
+        {
+          status: 429,
+          headers: { ...headers, 'Retry-After': String(rate.retryAfterSec) },
+        }
+      );
     }
 
     if (url.pathname === '/api/ai/generate' && request.method === 'POST') {
@@ -147,16 +207,16 @@ export default {
       }
 
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return new Response(JSON.stringify({ error: 'Invalid JSON request body.' }), { status: 400, headers });
       }
 
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-      const cloud = typeof body.cloud === 'string' && ALLOWED_CLOUDS.has(body.cloud) ? body.cloud : 'aws';
-      const environment = typeof body.environment === 'string' ? body.environment.slice(0, 32) : 'production';
+      const cloud = typeof body.cloud === 'string' ? body.cloud : '';
+      const environment = typeof body.environment === 'string' ? body.environment : '';
       const compliance = typeof body.compliance === 'string' ? body.compliance.slice(0, 40) : 'CIS-Benchmark';
       const haTier = typeof body.haTier === 'string' ? body.haTier.slice(0, 32) : 'multi-az';
-      const targetFilePath = typeof body.targetFilePath === 'string' ? body.targetFilePath.slice(0, 120) : 'main.tf';
+      const targetFilePath = typeof body.targetFilePath === 'string' ? body.targetFilePath.trim() : '';
       const currentFileContent =
         typeof body.currentFileContent === 'string' ? body.currentFileContent.slice(0, 24000) : '';
 
@@ -166,12 +226,30 @@ export default {
           headers,
         });
       }
+      if (!ALLOWED_CLOUDS.has(cloud)) {
+        return new Response(JSON.stringify({ error: 'Invalid cloud provider. Use aws, azure, or gcp.' }), {
+          status: 400,
+          headers,
+        });
+      }
+      if (!ALLOWED_ENVS.has(environment)) {
+        return new Response(JSON.stringify({ error: 'Invalid environment. Use dev, staging, or production.' }), {
+          status: 400,
+          headers,
+        });
+      }
+      if (!isSafeRepositoryPath(targetFilePath)) {
+        return new Response(JSON.stringify({ error: 'Invalid or unsafe targetFilePath.' }), {
+          status: 400,
+          headers,
+        });
+      }
 
       const model = env.GEMINI_MODEL || 'gemini-helium';
       const systemInstruction = [
         'You are a Principal Cloud & Terraform Infrastructure Engineer.',
         'STRICT SAFETY POLICY: Never propose or generate automated `terraform apply` commands.',
-        'Produce minimal, targeted HCL patches that satisfy the requested compliance baseline and HA tier.',
+        `TARGET FILE LOCK: You may ONLY modify "${targetFilePath}". Set "targetFile" strictly to "${targetFilePath}".`,
         'Return valid JSON matching: { "summary": string, "bullets": string[], "targetFile": string, "updatedContent": string }.',
       ].join(' ');
 
@@ -222,8 +300,8 @@ export default {
         );
       }
 
-      const interaction = (await upstream.json()) as { output_text?: string };
-      const raw = interaction.output_text?.trim();
+      const interaction = (await upstream.json().catch(() => null)) as { output_text?: unknown } | null;
+      const raw = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
       if (!raw) {
         return new Response(JSON.stringify({ error: 'Model returned an empty response.' }), {
           status: 502,
@@ -231,9 +309,9 @@ export default {
         });
       }
 
-      let parsed: { summary?: string; bullets?: string[]; targetFile?: string; updatedContent?: string };
+      let parsed: unknown;
       try {
-        parsed = JSON.parse(raw) as typeof parsed;
+        parsed = JSON.parse(raw);
       } catch {
         return new Response(JSON.stringify({ error: 'Model returned malformed JSON.' }), {
           status: 502,
@@ -241,13 +319,14 @@ export default {
         });
       }
 
-      const finalTarget = parsed.targetFile || targetFilePath;
-      const finalContent = typeof parsed.updatedContent === 'string' ? parsed.updatedContent : currentFileContent;
-      const check = validateAiPatch({ targetFile: finalTarget, updatedContent: finalContent });
+      const validation = validateAiResponsePayload({
+        payload: parsed,
+        expectedTargetFile: targetFilePath,
+      });
 
-      if (!check.valid) {
+      if (!validation.valid || !validation.data) {
         return new Response(
-          JSON.stringify({ error: `AI patch rejected by validator: ${check.errors.join(' ')}` }),
+          JSON.stringify({ error: `AI patch rejected by strict validator: ${validation.errors.join(' ')}` }),
           { status: 422, headers }
         );
       }
@@ -256,22 +335,63 @@ export default {
         JSON.stringify({
           mode: 'worker-proxy',
           model,
-          summary: parsed.summary || 'Generated targeted Terraform update.',
-          bullets: Array.isArray(parsed.bullets) ? parsed.bullets.slice(0, 5) : [],
-          warnings: check.warnings,
-          targetFile: finalTarget,
-          updatedContent: finalContent,
+          summary: validation.data.summary,
+          bullets: validation.data.bullets.slice(0, 5),
+          warnings: validation.warnings,
+          targetFile: validation.data.targetFile,
+          updatedContent: validation.data.updatedContent,
         }),
         { headers }
       );
     }
 
     if (url.pathname === '/api/runner/validate' && request.method === 'POST') {
-      const body = (await request.json().catch(() => ({}))) as {
-        cloud?: string;
-        environment?: string;
-        ref?: string;
-      };
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return new Response(JSON.stringify({ error: 'Invalid JSON request body.' }), { status: 400, headers });
+      }
+
+      const cloud = typeof body.cloud === 'string' ? body.cloud : '';
+      const environment = typeof body.environment === 'string' ? body.environment : '';
+      const ref = typeof body.ref === 'string' ? body.ref.trim() : 'main';
+      const workingDir = typeof body.workingDir === 'string' ? body.workingDir.trim() : '.';
+
+      if (!ALLOWED_CLOUDS.has(cloud)) {
+        return new Response(JSON.stringify({ error: 'Invalid cloud value. Use aws, azure, or gcp.' }), {
+          status: 400,
+          headers,
+        });
+      }
+      if (!ALLOWED_ENVS.has(environment)) {
+        return new Response(JSON.stringify({ error: 'Invalid environment value. Use dev, staging, or production.' }), {
+          status: 400,
+          headers,
+        });
+      }
+      if (!isSafeGitRef(ref)) {
+        return new Response(JSON.stringify({ error: 'Invalid git ref for workflow dispatch.' }), {
+          status: 400,
+          headers,
+        });
+      }
+
+      const allowedRefs = (env.ALLOWED_DISPATCH_REFS || 'main')
+        .split(',')
+        .map((r) => r.trim())
+        .filter(Boolean);
+      if (!allowedRefs.includes(ref)) {
+        return new Response(
+          JSON.stringify({ error: `Dispatch ref "${ref}" is not in ALLOWED_DISPATCH_REFS.` }),
+          { status: 403, headers }
+        );
+      }
+
+      if (!isSafeWorkingDir(workingDir)) {
+        return new Response(JSON.stringify({ error: 'Invalid workingDir path.' }), {
+          status: 400,
+          headers,
+        });
+      }
 
       if (env.GITHUB_DISPATCH_TOKEN && env.GITHUB_REPO && isValidRepoSlug(env.GITHUB_REPO)) {
         const dispatchRes = await fetch(
@@ -285,10 +405,11 @@ export default {
               'User-Agent': 'terraform-ai-studio-worker',
             },
             body: JSON.stringify({
-              ref: typeof body.ref === 'string' ? body.ref.slice(0, 64) : 'main',
+              ref,
               inputs: {
-                cloud: typeof body.cloud === 'string' && ALLOWED_CLOUDS.has(body.cloud) ? body.cloud : 'aws',
-                environment: typeof body.environment === 'string' ? body.environment.slice(0, 32) : 'production',
+                cloud,
+                environment,
+                working_dir: workingDir,
               },
             }),
           }
