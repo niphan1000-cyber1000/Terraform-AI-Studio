@@ -226,10 +226,16 @@ output "vpc_id" { value = aws_vpc.this.id }`,
 export function applyRemediationPatch(files: TfFile[], finding: SecurityFinding): TfFile[] {
   return files.map((file) => {
     if (file.path !== finding.filePath) return file;
-    if (!file.content.includes(finding.searchSnippet)) return file;
+    const pattern = new RegExp(
+      finding.searchSnippet
+        .replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')
+        .replace(/[ \t]+/g, '[ \\t]+')
+        .replace(/\r?\n/g, '\\r?\\n')
+    );
+    if (!pattern.test(file.content)) return file;
     return {
       ...file,
-      content: file.content.replace(finding.searchSnippet, finding.replaceSnippet),
+      content: file.content.replace(pattern, () => finding.replaceSnippet),
     };
   });
 }

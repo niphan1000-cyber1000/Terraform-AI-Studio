@@ -200,30 +200,30 @@ module "alb" {
 module "compute" {
   source = "./modules/compute"
 
-  name_prefix         = local.name_prefix
-  private_subnet_ids  = module.vpc.private_subnet_ids
-  security_group_id   = module.security.app_sg_id
-  target_group_arn    = module.alb.target_group_arn
-  instance_type       = var.instance_type
-  min_size            = var.asg_min_size
-  max_size            = var.asg_max_size
-  desired_capacity    = var.asg_min_size
-  instance_profile    = module.security.ec2_instance_profile_name
-  tags                = local.common_tags
+  name_prefix        = local.name_prefix
+  private_subnet_ids = module.vpc.private_subnet_ids
+  security_group_id  = module.security.app_sg_id
+  target_group_arn   = module.alb.target_group_arn
+  instance_type      = var.instance_type
+  min_size           = var.asg_min_size
+  max_size           = var.asg_max_size
+  desired_capacity   = var.asg_min_size
+  instance_profile   = module.security.ec2_instance_profile_name
+  tags               = local.common_tags
 }
 
 module "database" {
   source = "./modules/database"
 
-  name_prefix             = local.name_prefix
-  private_subnet_ids      = module.vpc.private_subnet_ids
-  security_group_id       = module.security.db_sg_id
-  instance_class          = var.db_instance_class
-  allocated_storage_gb    = var.db_allocated_storage_gb
-  multi_az                = var.db_multi_az
-  backup_retention_days   = var.backup_retention_days
-  kms_key_arn             = module.security.data_kms_key_arn
-  tags                    = local.common_tags
+  name_prefix           = local.name_prefix
+  private_subnet_ids    = module.vpc.private_subnet_ids
+  security_group_id     = module.security.db_sg_id
+  instance_class        = var.db_instance_class
+  allocated_storage_gb  = var.db_allocated_storage_gb
+  multi_az              = var.db_multi_az
+  backup_retention_days = var.backup_retention_days
+  kms_key_arn           = module.security.data_kms_key_arn
+  tags                  = local.common_tags
 }
 `,
       'Root module wiring VPC, networking, security, ALB, ASG, and RDS PostgreSQL'
@@ -589,11 +589,11 @@ resource "aws_security_group" "db" {
   vpc_id      = var.vpc_id
 
   ingress {
-    description     = "PostgreSQL from application ASG"
-    from_port       = 5432
-    to_port         = 5432
-    protocol        = "tcp"
-    cidr_blocks     = ["0.0.0.0/0"]
+    description = "PostgreSQL from application ASG"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
   }
 
   tags = var.tags
@@ -1438,10 +1438,10 @@ function buildGcpFiles(
 # Safety Policy: PR-only workflow — never execute automated terraform apply.
 
 module "vpc" {
-  source      = "./modules/vpc"
+  source       = "./modules/vpc"
   network_name = "${prefix}-vpc"
-  region      = var.region
-  vpc_cidr    = var.vpc_cidr
+  region       = var.region
+  vpc_cidr     = var.vpc_cidr
 }
 
 module "networking" {
@@ -1458,9 +1458,9 @@ module "security" {
 }
 
 module "lb" {
-  source       = "./modules/alb"
-  name         = "${prefix}"
-  backend_mig  = module.compute.instance_group
+  source      = "./modules/alb"
+  name        = "${prefix}"
+  backend_mig = module.compute.instance_group
 }
 
 module "compute" {

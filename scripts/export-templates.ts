@@ -53,3 +53,5 @@ for (const file of files) {
 }
 
 console.log(`Exported ${files.length} files (${hclCount} HCL) for ${cloud.toUpperCase()} (${env}) -> ${path.relative(baseDir, outDir)}`);
+
+// ci-smoke: trigger PR-only tf-validate
