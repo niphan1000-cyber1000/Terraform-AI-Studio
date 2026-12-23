@@ -1,0 +1,6 @@
+{
+  "name": "Terraform AI Studio",
+  "description": "An AI Terraform Engineer workspace for designing multi-cloud architectures, generating modular HCL repositories, reviewing security posture, visualizing topology, and preparing GitHub PR workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

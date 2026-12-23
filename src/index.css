@@ -1,0 +1,107 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-obsidian: #0B0D12;
+  --color-panel: #11141C;
+  --color-elevated: #171B26;
+  --color-line: #232938;
+  --color-amber-cta: #F97316;
+  --color-amber-cta-hover: #EA580C;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #0B0D12;
+  color: #E6E9F0;
+  font-family: var(--font-sans);
+}
+
+/* Crisp custom scrollbars for dark IDE panes */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0B0D12;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #232938;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #333C52;
+}
+
+/* React Flow dark & light blueprint styling */
+.react-flow__attribution {
+  display: none;
+}
+
+.tf-flow-dark .react-flow__controls {
+  background: #171B26;
+  border: 1px solid #232938;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.tf-flow-dark .react-flow__controls-button {
+  background: #171B26;
+  border-bottom: 1px solid #232938;
+  color: #9BA3B4;
+  fill: #9BA3B4;
+}
+
+.tf-flow-dark .react-flow__controls-button:hover {
+  background: #232938;
+  color: #FFFFFF;
+  fill: #FFFFFF;
+}
+
+.tf-flow-dark .react-flow__minimap {
+  background: #11141C;
+  border: 1px solid #232938;
+  border-radius: 8px;
+}
+
+.tf-flow-light .react-flow__controls {
+  background: #FFFFFF;
+  border: 1px solid #D5DCE6;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.tf-flow-light .react-flow__controls-button {
+  background: #FFFFFF;
+  border-bottom: 1px solid #E5E9F0;
+  color: #334155;
+  fill: #334155;
+}
+
+.tf-flow-light .react-flow__controls-button:hover {
+  background: #F1F5F9;
+}
+
+.tf-flow-light .react-flow__minimap {
+  background: #F8FAFC;
+  border: 1px solid #D5DCE6;
+  border-radius: 8px;
+}
