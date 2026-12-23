@@ -305,10 +305,16 @@ export function CenterWorkspacePane({
                   className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     approvalGatePassed
                       ? 'bg-[#10B981]/20 text-[#6EE7B7] border border-[#10B981]/40 hover:bg-[#10B981]/30'
-                      : 'bg-[#F97316] text-white hover:bg-[#EA580C]'
+                      : criticalOpen > 0
+                        ? 'bg-[#EF4444]/15 text-[#FCA5A5] border border-[#EF4444]/40 hover:bg-[#EF4444]/25'
+                        : 'bg-[#F97316] text-white hover:bg-[#EA580C]'
                   }`}
                 >
-                  {approvalGatePassed ? 'Approval Recorded (Revoke)' : 'Approve Plan for PR Export'}
+                  {approvalGatePassed
+                    ? 'Approval Recorded (Revoke)'
+                    : criticalOpen > 0
+                      ? `Blocked (${criticalOpen} Critical Open)`
+                      : 'Approve Plan for PR Export'}
                 </button>
                 <button
                   type="button"

@@ -305,19 +305,35 @@ export default function App() {
     [appendAudit, pushToast]
   );
 
+  const openCriticalCount = useMemo(
+    () => findings.filter((f) => !f.resolved && f.severity === 'CRITICAL').length,
+    [findings]
+  );
+
   const handleToggleApprovalGate = useCallback(() => {
-    setApprovalGatePassed((prev) => {
-      const next = !prev;
+    if (!approvalGatePassed && openCriticalCount > 0) {
       appendAudit({
-        actor: 'Human Engineer',
-        action: next ? 'Approved plan gate for Pull Request export' : 'Revoked PR approval gate',
+        actor: 'Policy Gate',
+        action: `Blocked PR approval: ${openCriticalCount} open CRITICAL finding(s) must be remediated`,
         target: meta.name,
-        outcome: next ? 'approved' : 'blocked',
+        outcome: 'blocked',
       });
-      pushToast(next ? 'Approval gate recorded — ready for PR export' : 'Approval gate revoked');
-      return next;
+      setBottomTab('security');
+      setConsoleCollapsed(false);
+      pushToast(`Approval blocked — remediate ${openCriticalCount} CRITICAL finding(s) first`);
+      return;
+    }
+
+    const next = !approvalGatePassed;
+    setApprovalGatePassed(next);
+    appendAudit({
+      actor: 'Human Engineer',
+      action: next ? 'Approved plan gate for Pull Request export' : 'Revoked PR approval gate',
+      target: meta.name,
+      outcome: next ? 'approved' : 'info',
     });
-  }, [appendAudit, meta.name, pushToast]);
+    pushToast(next ? 'Approval gate recorded — ready for PR export' : 'Approval gate revoked');
+  }, [approvalGatePassed, openCriticalCount, appendAudit, meta.name, pushToast]);
 
   const handleDownloadZip = useCallback(async () => {
     try {
@@ -770,6 +786,7 @@ export default function App() {
       {showPrModal && (
         <PrExportModal
           payload={prPayload}
+          openCriticalCount={openCriticalCount}
           onClose={() => setShowPrModal(false)}
           onDownloadZip={() => void handleDownloadZip()}
           onToggleApproval={handleToggleApprovalGate}

@@ -12,12 +12,13 @@ import type {
 
 interface PrModalProps {
   payload: PrExportPayload;
+  openCriticalCount: number;
   onClose: () => void;
   onDownloadZip: () => void;
   onToggleApproval: () => void;
 }
 
-export function PrExportModal({ payload, onClose, onDownloadZip, onToggleApproval }: PrModalProps) {
+export function PrExportModal({ payload, openCriticalCount, onClose, onDownloadZip, onToggleApproval }: PrModalProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopyPayload = async () => {
@@ -67,15 +68,35 @@ export function PrExportModal({ payload, onClose, onDownloadZip, onToggleApprova
             <div className="rounded-lg bg-[#0D1017] border border-[#232938] p-3">
               <div className="text-[#64748B]">Safety & Approval Gate</div>
               <div className="flex items-center justify-between mt-1">
-                <span className={`font-semibold ${payload.approvalGatePassed ? 'text-[#10B981]' : 'text-[#F59E0B]'}`}>
-                  {payload.approvalGatePassed ? 'APPROVED' : 'PENDING REVIEW'}
+                <span
+                  className={`font-semibold ${
+                    payload.approvalGatePassed
+                      ? 'text-[#10B981]'
+                      : openCriticalCount > 0
+                        ? 'text-[#F87171]'
+                        : 'text-[#F59E0B]'
+                  }`}
+                >
+                  {payload.approvalGatePassed
+                    ? 'APPROVED'
+                    : openCriticalCount > 0
+                      ? `BLOCKED (${openCriticalCount} CRIT)`
+                      : 'PENDING REVIEW'}
                 </span>
                 <button
                   type="button"
                   onClick={onToggleApproval}
-                  className="text-[11px] text-[#F97316] hover:underline cursor-pointer"
+                  className={`text-[11px] hover:underline cursor-pointer ${
+                    !payload.approvalGatePassed && openCriticalCount > 0
+                      ? 'text-[#F87171]'
+                      : 'text-[#F97316]'
+                  }`}
                 >
-                  {payload.approvalGatePassed ? 'Revoke' : 'Approve now'}
+                  {payload.approvalGatePassed
+                    ? 'Revoke'
+                    : openCriticalCount > 0
+                      ? 'Check policy gate'
+                      : 'Approve now'}
                 </button>
               </div>
               <div className="font-mono text-[10.5px] text-[#8B93A7] mt-0.5">{payload.safetyPolicy}</div>

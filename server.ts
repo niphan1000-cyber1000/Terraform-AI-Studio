@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import { validateAiPatch } from './src/utils/patchValidator.ts';
 
 dotenv.config();
 
@@ -13,6 +14,26 @@ const isProduction = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
 
 const ALLOWED_CLOUDS = new Set(['aws', 'azure', 'gcp']);
+const RATE_BUCKETS = new Map<string, number[]>();
+const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_MAX_PER_MIN) || 20;
+
+function checkRateLimit(key: string): { limited: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const recent = (RATE_BUCKETS.get(key) ?? []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= RATE_LIMIT_PER_MIN) {
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - recent[0])) / 1000));
+    RATE_BUCKETS.set(key, recent);
+    return { limited: true, retryAfterSec };
+  }
+  recent.push(now);
+  RATE_BUCKETS.set(key, recent);
+  if (RATE_BUCKETS.size > 500) {
+    const firstKey = RATE_BUCKETS.keys().next().value;
+    if (firstKey) RATE_BUCKETS.delete(firstKey);
+  }
+  return { limited: false, retryAfterSec: 0 };
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -27,7 +48,48 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '512kb' }));
+
+  app.use('/api', (req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+
+    const allowedRaw = process.env.ALLOWED_ORIGIN || '';
+    const allowList = allowedRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const origin = req.headers.origin;
+
+    if (origin && allowList.length > 0) {
+      if (!allowList.includes(origin)) {
+        res.status(403).json({ error: 'Origin not allowed by CORS policy.' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.status(204).end();
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+      const limit = checkRateLimit(clientKey);
+      if (limit.limited) {
+        res.setHeader('Retry-After', String(limit.retryAfterSec));
+        res.status(429).json({ error: 'Rate limit exceeded. Please wait before retrying.' });
+        return;
+      }
+    }
+
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const geminiReady = Boolean(getGeminiClient());
@@ -135,13 +197,27 @@ async function startServer() {
         updatedContent?: string;
       };
 
+      const finalTarget = parsed.targetFile || targetFilePath;
+      const finalContent =
+        typeof parsed.updatedContent === 'string' ? parsed.updatedContent : currentFileContent;
+      const patchCheck = validateAiPatch({ targetFile: finalTarget, updatedContent: finalContent });
+
+      if (!patchCheck.valid) {
+        res.status(422).json({
+          error: `AI patch rejected by validator: ${patchCheck.errors.join(' ')}`,
+          code: 'PATCH_INVALID',
+        });
+        return;
+      }
+
       res.json({
         mode: 'server-proxy',
         model: 'gemini-helium',
         summary: parsed.summary || 'Generated targeted Terraform update.',
         bullets: Array.isArray(parsed.bullets) ? parsed.bullets.slice(0, 5) : [],
-        targetFile: parsed.targetFile || targetFilePath,
-        updatedContent: typeof parsed.updatedContent === 'string' ? parsed.updatedContent : currentFileContent,
+        warnings: patchCheck.warnings,
+        targetFile: finalTarget,
+        updatedContent: finalContent,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Upstream AI error';

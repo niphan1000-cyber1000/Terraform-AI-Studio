@@ -73,7 +73,7 @@ export interface ValidationCheck {
 export interface AuditEntry {
   id: string;
   timestamp: string;
-  actor: 'Human Engineer' | 'AI Engineer' | 'Static Analyzer' | 'CI Runner (Simulated)';
+  actor: 'Human Engineer' | 'AI Engineer' | 'Static Analyzer' | 'Policy Gate' | 'CI Runner (Simulated)';
   action: string;
   target: string;
   outcome: 'approved' | 'patched' | 'generated' | 'blocked' | 'queued' | 'info';

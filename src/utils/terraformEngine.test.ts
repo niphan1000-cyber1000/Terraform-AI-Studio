@@ -137,3 +137,47 @@ test('Architecture topology returns nested nodes and valid edge targets for all 
     }
   }
 });
+
+test('All three cloud templates declare variables.tf for every child module and omit invalid DB attributes', () => {
+  const modules = ['vpc', 'networking', 'security', 'alb', 'compute', 'database'];
+  for (const cloud of ['aws', 'azure', 'gcp'] as const) {
+    const files = generateRepositoryFiles(cloud, 'production', 'CIS-Benchmark', 'multi-az');
+    const paths = new Set(files.map((f) => f.path));
+    for (const mod of modules) {
+      assert.ok(paths.has(`modules/${mod}/variables.tf`), `${cloud} missing modules/${mod}/variables.tf`);
+    }
+    const dbMain = files.find((f) => f.path === 'modules/database/main.tf')?.content ?? '';
+    if (cloud === 'azure' || cloud === 'gcp') {
+      assert.equal(dbMain.includes('storage_encrypted'), false, `${cloud} DB must not use invalid storage_encrypted`);
+    } else {
+      assert.equal(dbMain.includes('kms_key_id'), false, 'AWS DB should not bind kms_key_id while storage_encrypted = false');
+    }
+  }
+});
+
+test('Provider-accurate database security findings detect and remediate cleanly across AWS, Azure, and GCP', () => {
+  const awsFiles = generateRepositoryFiles('aws', 'production', 'CIS-Benchmark', 'multi-az');
+  const awsEnc = analyzeSecurityPosture(awsFiles, 'aws').find((f) => f.ruleId === 'CKV_AWS_16');
+  assert.ok(awsEnc);
+  const awsPatched = applyRemediationPatch(awsFiles, awsEnc);
+  const awsDb = awsPatched.find((f) => f.path === 'modules/database/main.tf')?.content ?? '';
+  assert.ok(awsDb.includes('storage_encrypted                   = true'));
+  assert.ok(awsDb.includes('kms_key_id                          = var.kms_key_arn'));
+
+  const azFiles = generateRepositoryFiles('azure', 'production', 'CIS-Benchmark', 'multi-az');
+  const azFindings = analyzeSecurityPosture(azFiles, 'azure');
+  assert.ok(azFindings.some((f) => f.severity === 'CRITICAL'));
+  const azDbRule = azFindings.find((f) => f.ruleId === 'CKV_AZURE_68');
+  assert.ok(azDbRule);
+  const azPatched = applyRemediationPatch(azFiles, azDbRule);
+  assert.equal(analyzeSecurityPosture(azPatched, 'azure').find((f) => f.ruleId === 'CKV_AZURE_68'), undefined);
+
+  const gcpFiles = generateRepositoryFiles('gcp', 'production', 'CIS-Benchmark', 'multi-az');
+  const gcpFindings = analyzeSecurityPosture(gcpFiles, 'gcp');
+  assert.ok(gcpFindings.some((f) => f.severity === 'CRITICAL'));
+  const gcpDbRule = gcpFindings.find((f) => f.ruleId === 'CKV_GCP_6');
+  assert.ok(gcpDbRule);
+  const gcpPatched = applyRemediationPatch(gcpFiles, gcpDbRule);
+  assert.equal(analyzeSecurityPosture(gcpPatched, 'gcp').find((f) => f.ruleId === 'CKV_GCP_6'), undefined);
+});
+

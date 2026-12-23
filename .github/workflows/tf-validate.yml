@@ -1,0 +1,76 @@
+name: Terraform Validate & Security Scan (PR-Only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**.tf"
+      - "**.tfvars.example"
+  workflow_dispatch:
+    inputs:
+      cloud:
+        description: "Target cloud template directory (aws, azure, gcp)"
+        required: false
+        default: "aws"
+      environment:
+        description: "Environment label (dev, staging, production)"
+        required: false
+        default: "production"
+      working_dir:
+        description: "Path containing root Terraform files"
+        required: false
+        default: "."
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# SAFETY POLICY: Strict Human-in-the-Loop.
+# Automated `terraform apply` is intentionally omitted from this workflow.
+jobs:
+  validate:
+    name: fmt, validate, tflint, checkov & trivy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_dir || '.' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform Init (No Backend)
+        run: terraform init -backend=false
+
+      - name: Terraform Validate
+        run: terraform validate -json
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      - name: Run TFLint
+        run: tflint --init && tflint --recursive --format=compact
+
+      - name: Run Checkov Security Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: ${{ inputs.working_dir || '.' }}
+          framework: terraform
+          soft_fail: false
+
+      - name: Run Trivy IaC Misconfiguration Scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: ${{ inputs.working_dir || '.' }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"

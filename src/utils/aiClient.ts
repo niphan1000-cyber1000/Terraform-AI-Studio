@@ -7,6 +7,7 @@ import type {
   TfFile,
 } from '../types/terraform';
 import { applySimulatedRequirementPatch } from './terraformEngine';
+import { validateAiPatch } from './patchValidator';
 
 export interface AiPatchResult {
   files: TfFile[];
@@ -87,18 +88,39 @@ export async function executeTerraformAiRequest(req: AiPatchRequest): Promise<Ai
     };
 
     const resolvedPath = data.targetFile || targetFileObj.path;
+    const nextContent =
+      typeof data.updatedContent === 'string' && data.updatedContent.trim().length > 0
+        ? data.updatedContent
+        : targetFileObj.content;
+
+    const validation = validateAiPatch({
+      targetFile: resolvedPath,
+      updatedContent: nextContent,
+      allowedPaths: req.files.map((f) => f.path),
+    });
+
+    if (!validation.valid) {
+      throw new Error(`Rejected unsafe or invalid AI patch: ${validation.errors.join(' ')}`);
+    }
+
     const nextFiles = req.files.map((f) =>
-      f.path === resolvedPath && typeof data.updatedContent === 'string' && data.updatedContent.trim().length > 0
-        ? { ...f, content: data.updatedContent }
-        : f
+      f.path === resolvedPath ? { ...f, content: nextContent } : f
     );
+
+    const bullets = Array.isArray(data.bullets) ? [...data.bullets] : [];
+    for (const w of validation.warnings) {
+      bullets.push(`Warning: ${w}`);
+    }
 
     return {
       files: nextFiles,
       summary: data.summary,
-      bullets: Array.isArray(data.bullets) ? data.bullets : [],
+      bullets,
       targetFile: resolvedPath,
-      sourceLabel: req.config.mode === 'worker-proxy' ? 'Cloudflare Worker Proxy' : `Gemini Proxy (${data.model || 'gemini-helium'})`,
+      sourceLabel:
+        req.config.mode === 'worker-proxy'
+          ? 'Cloudflare Worker Proxy'
+          : `Gemini Proxy (${data.model || 'gemini-helium'})`,
       isSimulated: false,
     };
   }

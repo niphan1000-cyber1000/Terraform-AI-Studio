@@ -1,0 +1,16 @@
+# Copy to wrangler.toml before deploying Cloudflare Worker:
+#   npx wrangler deploy
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put GITHUB_DISPATCH_TOKEN
+
+name = "terraform-ai-studio-api"
+main = "src/worker.ts"
+compatibility_date = "2025-12-01"
+
+[vars]
+# Comma-separated list of allowed frontend origins (e.g., your GitHub Pages URL)
+ALLOWED_ORIGIN = "https://YOUR_USERNAME.github.io"
+GEMINI_MODEL = "gemini-helium"
+RATE_LIMIT_MAX_PER_MIN = "20"
+# Target repository for validation-only workflow dispatches (owner/repo)
+GITHUB_REPO = "YOUR_ORG/YOUR_TERRAFORM_REPO"

@@ -438,6 +438,21 @@ output "private_subnet_ids" { value = aws_subnet.private[*].id }
       'vpc'
     ),
     makeFile(
+      'modules/vpc/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "vpc_cidr" { type = string }
+variable "availability_zones" { type = list(string) }
+variable "public_subnet_cidrs" { type = list(string) }
+variable "private_subnet_cidrs" { type = list(string) }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS VPC module',
+      'vpc'
+    ),
+    makeFile(
       'modules/networking/main.tf',
       `resource "aws_internet_gateway" "this" {
   vpc_id = var.vpc_id
@@ -489,6 +504,21 @@ resource "aws_route_table_association" "private" {
 }
 `,
       'Internet Gateway, NAT Gateways, and tier-isolated route tables',
+      'networking'
+    ),
+    makeFile(
+      'modules/networking/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "vpc_id" { type = string }
+variable "public_subnet_ids" { type = list(string) }
+variable "private_subnet_ids" { type = list(string) }
+variable "nat_gateway_count" { type = number }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS networking module',
       'networking'
     ),
     makeFile(
@@ -602,6 +632,19 @@ output "ec2_instance_profile_name" { value = aws_iam_instance_profile.ec2.name }
       'security'
     ),
     makeFile(
+      'modules/security/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "vpc_id" { type = string }
+variable "vpc_cidr" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS security module',
+      'security'
+    ),
+    makeFile(
       'modules/alb/main.tf',
       `resource "aws_lb" "this" {
   name                       = "\${var.name_prefix}-alb"
@@ -650,6 +693,20 @@ output "alb_dns_name" { value = aws_lb.this.dns_name }
 output "target_group_arn" { value = aws_lb_target_group.app.arn }
 `,
       'Public Application Load Balancer with HTTP→HTTPS redirect and health checks',
+      'alb'
+    ),
+    makeFile(
+      'modules/alb/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "vpc_id" { type = string }
+variable "public_subnet_ids" { type = list(string) }
+variable "security_group_id" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS ALB module',
       'alb'
     ),
     makeFile(
@@ -718,6 +775,25 @@ output "asg_name" { value = aws_autoscaling_group.app.name }
       'compute'
     ),
     makeFile(
+      'modules/compute/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "private_subnet_ids" { type = list(string) }
+variable "security_group_id" { type = string }
+variable "target_group_arn" { type = string }
+variable "instance_type" { type = string }
+variable "min_size" { type = number }
+variable "max_size" { type = number }
+variable "desired_capacity" { type = number }
+variable "instance_profile" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS compute module',
+      'compute'
+    ),
+    makeFile(
       'modules/database/main.tf',
       `resource "aws_db_subnet_group" "this" {
   name       = "\${var.name_prefix}-db-subnets"
@@ -726,21 +802,20 @@ output "asg_name" { value = aws_autoscaling_group.app.name }
 }
 
 resource "aws_db_instance" "postgres" {
-  identifier                      = "\${var.name_prefix}-pg"
-  engine                          = "postgres"
-  engine_version                  = "16.4"
-  instance_class                  = var.instance_class
-  allocated_storage               = var.allocated_storage_gb
-  storage_encrypted               = false
-  kms_key_id                      = var.kms_key_arn
-  multi_az                        = var.multi_az
-  publicly_accessible             = false
-  deletion_protection             = ${env === 'production'}
-  backup_retention_period         = var.backup_retention_days
-  manage_master_user_password     = true
-  db_subnet_group_name            = aws_db_subnet_group.this.name
-  vpc_security_group_ids          = [var.security_group_id]
-  skip_final_snapshot             = ${env !== 'production'}
+  identifier                          = "\${var.name_prefix}-pg"
+  engine                              = "postgres"
+  engine_version                      = "16.4"
+  instance_class                      = var.instance_class
+  allocated_storage                   = var.allocated_storage_gb
+  storage_encrypted                   = false
+  multi_az                            = var.multi_az
+  publicly_accessible                 = false
+  deletion_protection                 = ${env === 'production'}
+  backup_retention_period             = var.backup_retention_days
+  manage_master_user_password         = true
+  db_subnet_group_name                = aws_db_subnet_group.this.name
+  vpc_security_group_ids              = [var.security_group_id]
+  skip_final_snapshot                 = ${env !== 'production'}
   iam_database_authentication_enabled = true
 
   tags = var.tags
@@ -749,6 +824,24 @@ resource "aws_db_instance" "postgres" {
 output "db_endpoint" { value = aws_db_instance.postgres.endpoint }
 `,
       'Private RDS PostgreSQL 16.4 instance with Secrets Manager password rotation',
+      'database'
+    ),
+    makeFile(
+      'modules/database/variables.tf',
+      `variable "name_prefix" { type = string }
+variable "private_subnet_ids" { type = list(string) }
+variable "security_group_id" { type = string }
+variable "instance_class" { type = string }
+variable "allocated_storage_gb" { type = number }
+variable "multi_az" { type = bool }
+variable "backup_retention_days" { type = number }
+variable "kms_key_arn" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variable declarations for AWS RDS module',
       'database'
     ),
     makeFile(
@@ -1040,6 +1133,19 @@ output "app_subnet_id" { value = azurerm_subnet.app.id }
       'vpc'
     ),
     makeFile(
+      'modules/vpc/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "address_space" { type = list(string) }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure VNet module',
+      'vpc'
+    ),
+    makeFile(
       'modules/networking/main.tf',
       `resource "azurerm_public_ip" "nat" {
   name                = "pip-nat-gw"
@@ -1062,6 +1168,19 @@ resource "azurerm_subnet_nat_gateway_association" "app" {
 }
 `,
       'Azure NAT Gateway and static outbound IP',
+      'networking'
+    ),
+    makeFile(
+      'modules/networking/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "subnet_id" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure networking module',
       'networking'
     ),
     makeFile(
@@ -1108,6 +1227,18 @@ resource "azurerm_network_security_group" "db" {
       'security'
     ),
     makeFile(
+      'modules/security/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure security module',
+      'security'
+    ),
+    makeFile(
       'modules/alb/main.tf',
       `resource "azurerm_public_ip" "appgw" {
   name                = "pip-appgw"
@@ -1134,8 +1265,8 @@ resource "azurerm_application_gateway" "this" {
   }
 
   frontend_port {
-    name = "https-port"
-    port = 443
+    name = "http-port"
+    port = 80
   }
 
   frontend_ip_configuration {
@@ -1156,9 +1287,9 @@ resource "azurerm_application_gateway" "this" {
   }
 
   http_listener {
-    name                           = "listener-https"
+    name                           = "listener-http"
     frontend_ip_configuration_name = "public-fe"
-    frontend_port_name             = "https-port"
+    frontend_port_name             = "http-port"
     protocol                       = "Http"
   }
 
@@ -1166,7 +1297,7 @@ resource "azurerm_application_gateway" "this" {
     name                       = "route-primary"
     priority                   = 10
     rule_type                  = "Basic"
-    http_listener_name         = "listener-https"
+    http_listener_name         = "listener-http"
     backend_address_pool_name  = "vmss-pool"
     backend_http_settings_name = "http-settings"
   }
@@ -1175,6 +1306,19 @@ resource "azurerm_application_gateway" "this" {
 output "public_ip" { value = azurerm_public_ip.appgw.ip_address }
 `,
       'Azure Application Gateway (WAF_v2) with backend pool',
+      'alb'
+    ),
+    makeFile(
+      'modules/alb/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "subnet_id" { type = string }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure Application Gateway module',
       'alb'
     ),
     makeFile(
@@ -1214,22 +1358,52 @@ output "public_ip" { value = azurerm_public_ip.appgw.ip_address }
       'compute'
     ),
     makeFile(
+      'modules/compute/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "subnet_id" { type = string }
+variable "vm_size" { type = string }
+variable "instance_count" { type = number }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure VMSS module',
+      'compute'
+    ),
+    makeFile(
       'modules/database/main.tf',
       `resource "azurerm_postgresql_flexible_server" "this" {
-  name                = "psql-tfai-primary"
-  resource_group_name = var.resource_group_name
-  location            = var.location
-  version             = "16"
-  sku_name            = var.sku_name
-  storage_mb          = var.storage_mb
-  backup_retention_days = ${s.backupRetentionDays}
-  storage_encrypted   = false
-  public_network_access_enabled = false
+  name                          = "psql-tfai-primary"
+  resource_group_name           = var.resource_group_name
+  location                      = var.location
+  version                       = "16"
+  sku_name                      = var.sku_name
+  storage_mb                    = var.storage_mb
+  backup_retention_days         = ${s.backupRetentionDays}
+  geo_redundant_backup_enabled  = ${env === 'production' && s.multiAz}
+  public_network_access_enabled = true
+  tags                          = var.tags
 }
 
 output "fqdn" { value = azurerm_postgresql_flexible_server.this.fqdn }
 `,
-      'Azure Database for PostgreSQL Flexible Server (private endpoint)',
+      'Azure Database for PostgreSQL Flexible Server',
+      'database'
+    ),
+    makeFile(
+      'modules/database/variables.tf',
+      `variable "resource_group_name" { type = string }
+variable "location" { type = string }
+variable "sku_name" { type = string }
+variable "storage_mb" { type = number }
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+`,
+      'Input variables for Azure PostgreSQL module',
       'database'
     ),
     makeFile(
@@ -1421,6 +1595,15 @@ output "private_subnet_id" { value = google_compute_subnetwork.private.id }
       'vpc'
     ),
     makeFile(
+      'modules/vpc/variables.tf',
+      `variable "network_name" { type = string }
+variable "region" { type = string }
+variable "vpc_cidr" { type = string }
+`,
+      'Input variables for GCP VPC module',
+      'vpc'
+    ),
+    makeFile(
       'modules/networking/main.tf',
       `resource "google_compute_router" "this" {
   name    = "\${var.name}-router"
@@ -1437,6 +1620,15 @@ resource "google_compute_router_nat" "this" {
 }
 `,
       'Cloud Router and Cloud NAT for private egress',
+      'networking'
+    ),
+    makeFile(
+      'modules/networking/variables.tf',
+      `variable "name" { type = string }
+variable "region" { type = string }
+variable "network" { type = string }
+`,
+      'Input variables for GCP networking module',
       'networking'
     ),
     makeFile(
@@ -1467,6 +1659,14 @@ resource "google_compute_firewall" "allow_db" {
       'security'
     ),
     makeFile(
+      'modules/security/variables.tf',
+      `variable "name" { type = string }
+variable "network" { type = string }
+`,
+      'Input variables for GCP security module',
+      'security'
+    ),
+    makeFile(
       'modules/alb/main.tf',
       `resource "google_compute_global_address" "lb" {
   name = "\${var.name}-lb-ip"
@@ -1491,6 +1691,14 @@ resource "google_compute_backend_service" "app" {
 output "global_ip" { value = google_compute_global_address.lb.address }
 `,
       'Global External HTTP(S) Load Balancer IP, health check, and backend service',
+      'alb'
+    ),
+    makeFile(
+      'modules/alb/variables.tf',
+      `variable "name" { type = string }
+variable "backend_mig" { type = string }
+`,
+      'Input variables for GCP Load Balancer module',
       'alb'
     ),
     makeFile(
@@ -1528,20 +1736,31 @@ output "instance_group" { value = google_compute_region_instance_group_manager.a
       'compute'
     ),
     makeFile(
+      'modules/compute/variables.tf',
+      `variable "name" { type = string }
+variable "region" { type = string }
+variable "subnetwork" { type = string }
+variable "machine_type" { type = string }
+variable "target_size" { type = number }
+`,
+      'Input variables for GCP MIG compute module',
+      'compute'
+    ),
+    makeFile(
       'modules/database/main.tf',
       `resource "google_sql_database_instance" "postgres" {
-  name             = var.name
-  database_version = "POSTGRES_16"
-  region           = var.region
+  name                = var.name
+  database_version    = "POSTGRES_16"
+  region              = var.region
   deletion_protection = ${env === 'production'}
 
   settings {
     tier              = var.tier
     availability_type = "${s.multiAz ? 'REGIONAL' : 'ZONAL'}"
-    storage_encrypted = false
     ip_configuration {
       ipv4_enabled    = false
       private_network = var.network
+      ssl_mode        = "ALLOW_UNENCRYPTED_AND_ENCRYPTED"
     }
     backup_configuration {
       enabled = true
@@ -1552,6 +1771,16 @@ output "instance_group" { value = google_compute_region_instance_group_manager.a
 output "connection_name" { value = google_sql_database_instance.postgres.connection_name }
 `,
       'Private Cloud SQL PostgreSQL 16 instance with automated backups',
+      'database'
+    ),
+    makeFile(
+      'modules/database/variables.tf',
+      `variable "name" { type = string }
+variable "region" { type = string }
+variable "tier" { type = string }
+variable "network" { type = string }
+`,
+      'Input variables for GCP Cloud SQL module',
       'database'
     ),
     makeFile(

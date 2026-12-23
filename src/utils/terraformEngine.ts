@@ -12,6 +12,7 @@ import type {
   ValidationCheck,
 } from '../types/terraform';
 import { getEnvSizing } from '../data/templates';
+import { checkHclBraceBalance, containsForbiddenTerraformApply } from './patchValidator';
 
 /**
  * Pure browser-side static security analyzer.
@@ -102,38 +103,67 @@ export function analyzeSecurityPosture(files: TfFile[], cloud: CloudProvider): S
       });
     }
 
-    // Rule 2: Database storage encryption disabled
-    if (file.path === 'modules/database/main.tf' && /storage_encrypted\s*=\s*false/.test(text)) {
+    // Rule 2: Database security posture (provider-accurate per cloud)
+    if (cloud === 'aws' && file.path === 'modules/database/main.tf' && /storage_encrypted\s*=\s*false/.test(text)) {
       findings.push({
-        id: `sec-${cloud}-db-enc`,
-        ruleId: cloud === 'aws' ? 'CKV_AWS_16' : cloud === 'azure' ? 'CKV_AZURE_135' : 'CKV_GCP_6',
+        id: 'sec-aws-db-enc',
+        ruleId: 'CKV_AWS_16',
         tool: 'trivy',
         severity: 'HIGH',
         title: 'Database storage encryption at rest is disabled',
-        resource:
-          cloud === 'aws'
-            ? 'aws_db_instance.postgres'
-            : cloud === 'azure'
-              ? 'azurerm_postgresql_flexible_server.this'
-              : 'google_sql_database_instance.postgres',
+        resource: 'aws_db_instance.postgres',
         filePath: file.path,
         description:
           'Enterprise compliance baselines (SOC2, ISO-27001, PCI-DSS) require KMS/CMK encryption at rest for relational databases.',
-        remediationSummary: 'Set storage_encrypted = true',
-        searchSnippet: 'storage_encrypted               = false',
-        replaceSnippet: 'storage_encrypted               = true',
+        remediationSummary: 'Set storage_encrypted = true and bind kms_key_id = var.kms_key_arn',
+        searchSnippet: '  storage_encrypted                   = false',
+        replaceSnippet: `  storage_encrypted                   = true
+  kms_key_id                          = var.kms_key_arn`,
         resolved: false,
       });
-      // Normalize replacement snippet for Azure/GCP indentation
-      const last = findings[findings.length - 1];
-      if (cloud !== 'aws') {
-        last.searchSnippet = 'storage_encrypted   = false';
-        last.replaceSnippet = 'storage_encrypted   = true';
-        if (cloud === 'gcp') {
-          last.searchSnippet = 'storage_encrypted = false';
-          last.replaceSnippet = 'storage_encrypted = true';
-        }
-      }
+    }
+
+    if (
+      cloud === 'azure' &&
+      file.path === 'modules/database/main.tf' &&
+      /public_network_access_enabled\s*=\s*true/.test(text)
+    ) {
+      findings.push({
+        id: 'sec-azure-db-enc',
+        ruleId: 'CKV_AZURE_68',
+        tool: 'checkov',
+        severity: 'HIGH',
+        title: 'Azure PostgreSQL Flexible Server allows public network access',
+        resource: 'azurerm_postgresql_flexible_server.this',
+        filePath: file.path,
+        description:
+          'Expose PostgreSQL strictly inside the VNet private subnet rather than allowing public internet endpoints.',
+        remediationSummary: 'Set public_network_access_enabled = false',
+        searchSnippet: '  public_network_access_enabled = true',
+        replaceSnippet: '  public_network_access_enabled = false',
+        resolved: false,
+      });
+    }
+
+    if (
+      cloud === 'gcp' &&
+      file.path === 'modules/database/main.tf' &&
+      /ssl_mode\s*=\s*"ALLOW_UNENCRYPTED_AND_ENCRYPTED"/.test(text)
+    ) {
+      findings.push({
+        id: 'sec-gcp-db-enc',
+        ruleId: 'CKV_GCP_6',
+        tool: 'checkov',
+        severity: 'HIGH',
+        title: 'Cloud SQL PostgreSQL permits unencrypted client connections',
+        resource: 'google_sql_database_instance.postgres',
+        filePath: file.path,
+        description: 'Enforce TLS/SSL encryption in transit for all Cloud SQL database connections.',
+        remediationSummary: 'Set ssl_mode = "ENCRYPTED_ONLY"',
+        searchSnippet: '      ssl_mode        = "ALLOW_UNENCRYPTED_AND_ENCRYPTED"',
+        replaceSnippet: '      ssl_mode        = "ENCRYPTED_ONLY"',
+        resolved: false,
+      });
     }
 
     // Rule 3: ALB deletion protection disabled
@@ -207,31 +237,31 @@ export function applyRemediationPatch(files: TfFile[], finding: SecurityFinding)
 export function runStaticValidationSuite(files: TfFile[], findings: SecurityFinding[]): ValidationCheck[] {
   const hclFiles = files.filter((f) => f.language === 'hcl');
   let unbalancedCount = 0;
+  let applyViolationCount = 0;
   for (const f of hclFiles) {
-    const opens = (f.content.match(/\{/g) || []).length;
-    const closes = (f.content.match(/\}/g) || []).length;
-    if (opens !== closes) unbalancedCount += 1;
+    if (!checkHclBraceBalance(f.content).balanced) unbalancedCount += 1;
+    if (containsForbiddenTerraformApply(f.content)) applyViolationCount += 1;
   }
 
   const criticalOpen = findings.filter((f) => !f.resolved && f.severity === 'CRITICAL').length;
   const highOpen = findings.filter((f) => !f.resolved && f.severity === 'HIGH').length;
   const openCount = findings.filter((f) => !f.resolved).length;
+  const staticOk = unbalancedCount === 0 && applyViolationCount === 0;
 
   return [
     {
       id: 'val-static-hcl',
       tool: 'static-hcl',
       scope: 'browser-static',
-      status: unbalancedCount === 0 ? 'pass' : 'fail',
-      summary:
-        unbalancedCount === 0
-          ? `Checked ${hclFiles.length} HCL files — braces and module blocks balanced.`
-          : `${unbalancedCount} HCL file(s) contain unbalanced curly braces.`,
+      status: staticOk ? 'pass' : 'fail',
+      summary: staticOk
+        ? `Checked ${hclFiles.length} HCL files — braces, strings, and safety policy passed.`
+        : `${unbalancedCount} syntax issue(s), ${applyViolationCount} forbidden apply reference(s).`,
       durationMs: 14,
       details: [
         `Scanned ${hclFiles.length} HCL modules/files in browser memory`,
-        'Zero hardcoded secret keys or static AWS/Azure/GCP credentials detected',
-        'No automated terraform apply commands detected in generated workflow',
+        'Comment- & string-aware brace balance checker enabled',
+        'No automated terraform apply commands detected in active HCL',
       ],
     },
     {
@@ -880,7 +910,7 @@ export function buildArchitectureTopology(
 }
 
 export function generateGithubActionsWorkflow(cloud: CloudProvider, env: EnvironmentPreset): string {
-  return `name: Terraform Validate & Security Review (${cloud.toUpperCase()} / ${env})
+  return `name: Terraform Validate & Security Scan (${cloud.toUpperCase()} / ${env})
 
 on:
   pull_request:
@@ -888,6 +918,20 @@ on:
     paths:
       - "**.tf"
       - "**.tfvars.example"
+  workflow_dispatch:
+    inputs:
+      cloud:
+        description: "Target cloud template directory (aws, azure, gcp)"
+        required: false
+        default: "${cloud}"
+      environment:
+        description: "Environment label (dev, staging, production)"
+        required: false
+        default: "${env}"
+      working_dir:
+        description: "Path containing root Terraform files"
+        required: false
+        default: "."
 
 permissions:
   contents: read
@@ -897,8 +941,11 @@ permissions:
 # Automated terraform apply is intentionally omitted from this workflow.
 jobs:
   validate:
-    name: Static Checks, Validate, Lint & Scan
+    name: fmt, validate, tflint, checkov & trivy
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: \${{ inputs.working_dir || '.' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -917,22 +964,26 @@ jobs:
       - name: Terraform Validate
         run: terraform validate -json
 
-      - name: Run TFLint
+      - name: Setup TFLint
         uses: terraform-linters/setup-tflint@v4
         with:
           tflint_version: latest
-      - run: tflint --init && tflint --recursive --format=compact
+
+      - name: Run TFLint
+        run: tflint --init && tflint --recursive --format=compact
 
       - name: Run Checkov Security Scan
         uses: bridgecrewio/checkov-action@v12
         with:
+          directory: \${{ inputs.working_dir || '.' }}
           framework: terraform
           soft_fail: false
 
-      - name: Run Trivy IaC Scan
+      - name: Run Trivy IaC Misconfiguration Scan
         uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: config
+          scan-ref: \${{ inputs.working_dir || '.' }}
           severity: HIGH,CRITICAL
           exit-code: "1"
 `;
@@ -940,42 +991,26 @@ jobs:
 
 export function generateWorkerReferenceCode(): string {
   return `// src/worker.ts — Cloudflare Workers API Contract Reference
-// Deploy with: npx wrangler deploy
-// Bind secrets via: npx wrangler secret put GEMINI_API_KEY
+// Full implementation lives at src/worker.ts in this repository.
+// Deploy with: cp wrangler.toml.example wrangler.toml && npx wrangler deploy
+// Bind secrets: npx wrangler secret put GEMINI_API_KEY
+//               npx wrangler secret put GITHUB_DISPATCH_TOKEN
 
-export interface Env {
+export interface WorkerEnv {
   GEMINI_API_KEY?: string;
-  ALLOWED_ORIGIN: string;
+  GEMINI_MODEL?: string;
+  ALLOWED_ORIGIN?: string;
   GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_REPO?: string;
+  RATE_LIMIT_MAX_PER_MIN?: string;
 }
 
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
-    const cors = {
-      'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Content-Type': 'application/json',
-    };
-
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-
-    if (url.pathname === '/api/runner/validate' && req.method === 'POST') {
-      // Dispatches GitHub Actions tf-validate workflow (NEVER terraform apply)
-      return new Response(
-        JSON.stringify({
-          mode: env.GITHUB_DISPATCH_TOKEN ? 'connected' : 'simulated',
-          safetyPolicy: 'NO_AUTOMATED_APPLY',
-          checks: ['terraform-fmt', 'terraform-validate', 'tflint', 'checkov', 'trivy'],
-        }),
-        { headers: cors }
-      );
-    }
-
-    return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: cors });
-  },
-};
+// Endpoints implemented in src/worker.ts:
+//   GET  /api/health          — Runtime & secret-binding readiness check
+//   POST /api/ai/generate     — Gemini Interactions proxy + validateAiPatch guard (422 on reject)
+//   POST /api/runner/validate — Dispatches tf-validate.yml (NEVER terraform apply)
+//   GET  /api/runner/status   — Reads recent GitHub Actions workflow runs
+// Controls: ALLOWED_ORIGIN CORS allowlist, per-IP sliding-window rate limit (429), security headers.
 `;
 }
 
