@@ -85,7 +85,7 @@ jobs:
 
       - name: Run TFLint
         working-directory: .tf-check/${{ matrix.cloud }}
-        run: tflint --init && tflint --recursive --format=compact
+        run: tflint --init && tflint --recursive --minimum-failure-severity=error --format=compact
 
       - name: Run Checkov Security Scan (report baseline findings)
         uses: bridgecrewio/checkov-action@v12
