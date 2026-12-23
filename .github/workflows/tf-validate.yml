@@ -1,13 +1,6 @@
 name: Terraform Validate & Security Scan (PR-Only)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/data/templates.ts"
-      - "scripts/export-templates.ts"
-      - "**.tf"
-      - ".github/workflows/tf-validate.yml"
   pull_request:
     branches: [main]
     paths:
@@ -39,7 +32,8 @@ permissions:
   contents: read
 
 # SAFETY POLICY: Strict Human-in-the-Loop.
-# Automated `terraform apply` is intentionally omitted from this workflow.
+# Automated terraform apply is intentionally omitted from this workflow.
+
 jobs:
   validate-templates:
     name: Validate ${{ matrix.cloud }} Template
